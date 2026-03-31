@@ -388,8 +388,8 @@ function RepoPage() {
                       onClick={async () => {
                         if (!wt.branch) return;
                         try {
-                          const res: any = await apiPost(`/api/repos/${repo.id}/jump`, { branch: wt.branch });
-                          showAction('success', res.applyError ? `Jumped, stash apply failed: ${res.applyError}` : `Jumped me to ${wt.branch}`);
+                          const res: any = await apiPost(`/api/repos/${repo.id}/jump`, { worktreePath: wt.path });
+                          showAction('success', `Swapped main (${res.fromMainBranch}) with ${wt.branch}`);
                         } catch (e: any) {
                           showAction('error', e.message ?? String(e));
                         }

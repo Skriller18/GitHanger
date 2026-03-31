@@ -3,7 +3,7 @@ import path from 'node:path';
 import fs from 'node:fs';
 import { z } from 'zod';
 import type { Db } from './db.js';
-import { git } from './git.js';
+import { git, worktreeList } from './git.js';
 
 function meWorktreePath(repoPath: string) {
   return path.join(repoPath, '.worktrees', 'githanger', 'me');
@@ -14,7 +14,6 @@ async function ensureMeWorktree(repoPath: string) {
   if (fs.existsSync(wtPath) && fs.existsSync(path.join(wtPath, '.git'))) return wtPath;
 
   await fs.promises.mkdir(path.dirname(wtPath), { recursive: true });
-  // create me worktree on current HEAD branch (or detached); we'll just use HEAD.
   await git(['-C', repoPath, 'worktree', 'add', wtPath]);
   return wtPath;
 }
@@ -24,40 +23,31 @@ async function currentBranch(worktreePath: string) {
   return out.trim();
 }
 
+async function currentHeadSha(worktreePath: string) {
+  const out = await git(['-C', worktreePath, 'rev-parse', 'HEAD']);
+  return out.trim();
+}
+
 async function hasChanges(worktreePath: string) {
   const out = await git(['-C', worktreePath, 'status', '--porcelain=v1']);
   return out.trim().length > 0;
 }
 
-async function stashPush(worktreePath: string, msg: string) {
-  // stash@{0} becomes the newest; we record that.
-  await git(['-C', worktreePath, 'stash', 'push', '-u', '-m', msg]);
-  const list = await git(['-C', worktreePath, 'stash', 'list']);
-  const first = list.split('\n').find(Boolean) ?? '';
-  const m = first.match(/^(stash@\{\d+\}):/);
-  return m ? m[1] : null;
+async function checkoutBranch(worktreePath: string, branch: string) {
+  await git(['-C', worktreePath, 'checkout', branch]);
 }
 
-async function checkout(worktreePath: string, branch: string) {
-  // Robust checkout: try existing branch first; if it doesn't exist, create it.
+async function checkoutDetach(worktreePath: string, ref: string) {
+  await git(['-C', worktreePath, 'checkout', '--detach', ref]);
+}
+
+async function branchExists(repoPath: string, branch: string) {
   try {
-    await git(['-C', worktreePath, 'checkout', branch]);
-    return;
-  } catch (e: any) {
-    const msg = String(e?.message ?? e);
-    // Only create when the branch truly doesn't exist.
-    if (msg.includes('did not match any file') || msg.includes('pathspec') || msg.includes('not found')) {
-      await git(['-C', worktreePath, 'checkout', '-b', branch]);
-      return;
-    }
-    // Otherwise bubble up the real error.
-    throw e;
+    await git(['-C', repoPath, 'show-ref', '--verify', '--quiet', `refs/heads/${branch}`]);
+    return true;
+  } catch {
+    return false;
   }
-}
-
-async function applyStash(worktreePath: string, stashRef: string) {
-  await git(['-C', worktreePath, 'stash', 'apply', stashRef]);
-  await git(['-C', worktreePath, 'stash', 'drop', stashRef]);
 }
 
 export async function registerJumpApi(app: FastifyInstance, db: Db) {
@@ -73,55 +63,84 @@ export async function registerJumpApi(app: FastifyInstance, db: Db) {
     return { ok: true, meWorktreePath: wtPath, branch, dirty };
   });
 
-  app.post('/api/repos/:id/jump', async (req) => {
+  app.post('/api/repos/:id/jump', async (req, reply) => {
     const Params = z.object({ id: z.string().min(1) });
-    const Body = z.object({ branch: z.string().min(1) });
+    const Body = z.object({ worktreePath: z.string().min(1) });
     const { id } = Params.parse((req as any).params);
-    const { branch: targetBranch } = Body.parse((req as any).body);
+    const { worktreePath } = Body.parse((req as any).body);
 
     const repo = db.prepare('SELECT * FROM repos WHERE id=?').get(id) as any;
-    if (!repo) return { error: 'repo_not_found' };
+    if (!repo) return reply.code(404).send({ error: 'repo_not_found' });
 
-    const wtPath = await ensureMeWorktree(repo.path);
-    const fromBranch = await currentBranch(wtPath);
-
-    let stashed: { branch: string; stashRef: string } | null = null;
-
-    if (await hasChanges(wtPath)) {
-      const msg = `githanger:auto:${fromBranch}:${Date.now()}`;
-      const stashRef = await stashPush(wtPath, msg);
-      if (stashRef) {
-        db.prepare(
-          'INSERT INTO branch_stashes (repoPath, branch, stashRef, createdAt) VALUES (?, ?, ?, ?)\n           ON CONFLICT(repoPath, branch) DO UPDATE SET stashRef=excluded.stashRef, createdAt=excluded.createdAt'
-        ).run(repo.path, fromBranch, stashRef, Date.now());
-        stashed = { branch: fromBranch, stashRef };
-      }
+    const worktrees = await worktreeList(repo.path);
+    const target = worktrees.find((wt) => wt.path === worktreePath);
+    if (!target) {
+      return reply.code(400).send({ error: 'invalid_worktree', message: 'Worktree does not belong to this repository.' });
     }
 
-    await checkout(wtPath, targetBranch);
+    if (worktreePath === repo.path) {
+      return reply.code(400).send({ error: 'invalid_worktree', message: 'Cannot jump using the main repository worktree itself.' });
+    }
 
-    // If we previously stashed changes for this target branch, re-apply now.
-    const pending = db.prepare('SELECT stashRef FROM branch_stashes WHERE repoPath=? AND branch=?').get(repo.path, targetBranch) as any;
-    let applied = false;
-    let applyError: string | null = null;
-    if (pending?.stashRef) {
+    const mainBranch = await currentBranch(repo.path);
+    const targetBranch = await currentBranch(worktreePath);
+
+    if (mainBranch === 'HEAD') {
+      return reply.code(400).send({ error: 'main_detached', message: 'Main repository is in detached HEAD state. Attach it to a branch before jumping.' });
+    }
+    if (targetBranch === 'HEAD') {
+      return reply.code(400).send({ error: 'target_detached', message: 'Target worktree is in detached HEAD state. Only branch-backed worktrees can be jumped.' });
+    }
+    if (mainBranch === targetBranch) {
+      return reply.code(400).send({ error: 'same_branch', message: `Both locations are already on ${mainBranch}.` });
+    }
+    if (!(await branchExists(repo.path, mainBranch)) || !(await branchExists(repo.path, targetBranch))) {
+      return reply.code(400).send({ error: 'missing_branch', message: 'Both source and target branches must exist locally before jumping.' });
+    }
+
+    const mainDirty = await hasChanges(repo.path);
+    const targetDirty = await hasChanges(worktreePath);
+    if (mainDirty || targetDirty) {
+      return reply.code(400).send({
+        error: 'dirty_worktree',
+        message: 'Jump requires clean working trees in both the main repo and the target worktree.',
+        mainDirty,
+        targetDirty,
+      });
+    }
+
+    const targetHead = await currentHeadSha(worktreePath);
+
+    try {
+      await checkoutDetach(worktreePath, targetHead);
+      await checkoutBranch(repo.path, targetBranch);
       try {
-        await applyStash(wtPath, pending.stashRef);
-        db.prepare('DELETE FROM branch_stashes WHERE repoPath=? AND branch=?').run(repo.path, targetBranch);
-        applied = true;
-      } catch (e: any) {
-        applyError = e?.message ?? String(e);
+        await checkoutBranch(worktreePath, mainBranch);
+      } catch (error) {
+        try {
+          await checkoutBranch(repo.path, mainBranch);
+        } catch {
+          // best-effort rollback; preserve original failure below
+        }
+        try {
+          await checkoutBranch(worktreePath, targetBranch);
+        } catch {
+          // best-effort rollback; preserve original failure below
+        }
+        throw error;
       }
+    } catch (e: any) {
+      return reply.code(500).send({ error: 'jump_failed', message: e?.message ?? String(e) });
     }
 
     return {
       ok: true,
-      meWorktreePath: wtPath,
-      fromBranch,
-      toBranch: targetBranch,
-      stashed,
-      applied,
-      applyError,
+      mainWorktreePath: repo.path,
+      worktreePath,
+      fromMainBranch: mainBranch,
+      fromWorktreeBranch: targetBranch,
+      toMainBranch: targetBranch,
+      toWorktreeBranch: mainBranch,
     };
   });
 }

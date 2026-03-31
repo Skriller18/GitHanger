@@ -37,7 +37,7 @@ GitHanger makes that visible.
 - **branch search**
 - branches sorted by **latest created date**
 - branch creation from a selected source branch
-- worktree table with dirty counts, jump, open, and managed-worktree remove
+- worktree table with dirty counts, swap-based jump, open, and managed-worktree remove
 - session list and session detail views
 - session timeline / event feed
 - worktree diff and commit history views
