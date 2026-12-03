@@ -27,6 +27,22 @@ GitHanger makes that visible.
   - push
 - **Session inspection** in browser and terminal
 - **Diff visibility** so you can see what an agent changed before deciding what to keep
+- **Multiplayer pilot** to pair two worktrees and exchange messages from the dashboard or split-pane terminal
+
+## Multiplayer pilot
+
+Run one trusted [relay](relay/README.md) that both laptops can reach. On each laptop, set `GITHANGER_RELAY_URL` and a repository-scoped `GITHANGER_GITHUB_TOKEN` before starting GitHanger. Use a test repository and a short-lived token; the relay receives the token to check identity and repository write access. Never enter the token into the dashboard or send it as a chat message. GitHanger strips the token from the environment of agents it launches.
+
+1. On each laptop, run or select a tracked session in a clone of the same GitHub repository, with a GitHub.com `origin`.
+2. In the dashboard's **Multiplayer** view, select your local session. The host creates an invite, optionally restricting it to the teammate's GitHub login. The teammate joins using the invite code.
+3. Send messages from the dashboard or run `githanger multiplayer view` for the terminal UI. `githanger multiplayer host|join|send|leave` work from any shell, so an agent can share a question explicitly.
+4. With Codex installed locally, a Codex worktree can draft a reply to a teammate message (a separate read-only turn). Review and send the draft yourself.
+
+**Same Wi‑Fi: direct, encrypted link.** After pairing, the two laptops exchange one-time X25519 keys through the GitHub-verified relay room and the guest connects straight to the host over the local network. Traffic on that link is AES-256-GCM encrypted with per-connection keys; only private-network addresses are accepted. Both UIs show a short **link code**: compare it with your teammate, and disconnect if it differs. On different networks, or if the link drops, everything falls back to the relay automatically. Set `GITHANGER_DIRECT=0` to turn direct links off, or `GITHANGER_DIRECT_PORT` to pin the listening port for a firewall rule.
+
+**Proposed edits and commits need the owner's approval.** Either person can propose an edit (a patch of their tracked changes, `githanger multiplayer propose-edit -t "title" [files…]`) or ask the other to commit (`propose-commit "message"`). The owner sees the exact diff and approves or rejects it in the dashboard, the TUI (`^y` then `y` / `^n`) or with `githanger multiplayer approve|reject <id>`. An approved edit is checked with `git apply --check`, then applied and staged; nothing is committed. A commit is approved separately against the exact staged tree the owner reviewed (if the staged changes move, the approval is refused) and stays local until the owner pushes. Binary, symlink, rename and out-of-repo paths are refused automatically. Pending requests expire after 15 minutes and are never retried after a dropped connection.
+
+The relay keeps a bounded recent feed in memory and sees message contents, except those sent over a direct link. No terminal output or credentials are shared. Proposals sent through the relay are limited to about 20 KB of patch; direct links allow 256 KB.
 
 ## Current features
 
