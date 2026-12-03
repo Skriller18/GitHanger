@@ -10,8 +10,12 @@ const LOGIN = /^[a-z\d]+(?:-[a-z\d]+)*(?:_[a-z\d]+)?$/i;
 const ROOM_PATH = /^\/rooms\/([\w-]{22})$/;
 const ROOM_TOKEN = /^rt_[\w-]{43}$/;
 const INVITE = /^ri_[\w-]{43}$/;
-const MAX_BODY = 16 * 1024;
+const MAX_BODY = 32 * 1024;
 const MAX_TEXT = 4096;
+// Structured multiplayer payloads (JSON in `text`). `request` carries a proposed
+// patch or commit message, so it gets a larger cap; the rest stay small.
+// `notice` stays reserved for the relay itself.
+const KIND_LIMITS = { message: MAX_TEXT, reply: MAX_TEXT, decision: MAX_TEXT, signal: 1024, request: 24 * 1024 };
 const MINUTE = 60_000;
 const secret = (prefix, length = 32) => prefix + randomBytes(length).toString('base64url');
 const digest = (value) => createHash('sha256').update(value).digest();
@@ -27,6 +31,7 @@ const DEFAULTS = {
   admissionsPerMinute: 30,
   pollsPerMinute: 120,
   sendsPerMinute: 30,
+  maxRoomBytes: 256 * 1024,
 };
 
 class HttpError extends Error {
@@ -211,13 +216,21 @@ function snapshot(room, local, at, onlineMs) {
   return { online: Boolean(peer && at - peer.seenAt < onlineMs), peer: peer?.info ?? null, messages };
 }
 
-function append(room, message) {
+function dropOldest(room) {
+  const oldest = room.messages[room.firstMessage];
+  room.bytes -= Buffer.byteLength(oldest.text);
+  room.messages[room.firstMessage] = undefined;
+  room.firstMessage = (room.firstMessage + 1) % room.messages.length;
+  room.messageCount--;
+}
+
+function append(room, message, maxRoomBytes) {
+  const size = Buffer.byteLength(message.text);
+  // Bound memory by bytes as well as count: evict the oldest until the new one fits.
+  while (room.messageCount && (room.messageCount === room.messages.length || room.bytes + size > maxRoomBytes)) dropOldest(room);
   room.messages[(room.firstMessage + room.messageCount) % room.messages.length] = message;
-  if (room.messageCount === room.messages.length) {
-    room.firstMessage = (room.firstMessage + 1) % room.messages.length;
-  } else {
-    room.messageCount++;
-  }
+  room.messageCount++;
+  room.bytes += size;
 }
 
 export function createRelay({ githubFetch = globalThis.fetch, now = Date.now, trustProxy = false, limits = {} } = {}) {
@@ -319,7 +332,7 @@ export function createRelay({ githubFetch = globalThis.fetch, now = Date.now, tr
       rooms.set(id, {
         id, repoId: repository.id, host: participant, guest: null, activeAt: at, invitee,
         expiresAt: at + config.roomTtlMs, inviteExpiresAt: at + config.inviteTtlMs, inviteHash: hash,
-        messages: new Array(config.maxMessages), firstMessage: 0, messageCount: 0,
+        messages: new Array(config.maxMessages), firstMessage: 0, messageCount: 0, bytes: 0,
       });
       invites.set(hash, id);
       sendResponse(request, response, 201, { id, token, invite, repo: repository.name });
@@ -375,12 +388,13 @@ export function createRelay({ githubFetch = globalThis.fetch, now = Date.now, tr
         return sendResponse(request, response, 204);
       }
       const kind = body.kind === undefined ? 'message' : body.kind;
-      if (body.action !== 'send' || (kind !== 'message' && kind !== 'reply') ||
-          typeof body.text !== 'string' || !body.text.trim() || Buffer.byteLength(body.text) > MAX_TEXT) {
+      const limit = typeof kind === 'string' && Object.hasOwn(KIND_LIMITS, kind) ? KIND_LIMITS[kind] : 0;
+      if (body.action !== 'send' || !limit ||
+          typeof body.text !== 'string' || !body.text.trim() || Buffer.byteLength(body.text) > limit) {
         throw badRequest();
       }
       throttle(participant.rates, 'send', at, config.sendsPerMinute);
-      append(room, { id: secret('', 16), sender: participant.role, kind, text: body.text, at });
+      append(room, { id: secret('', 16), sender: participant.role, kind, text: body.text, at }, config.maxRoomBytes);
     }
     room.activeAt = participant.seenAt = at;
     sendResponse(request, response, 200, snapshot(room, participant, at, config.onlineMs));

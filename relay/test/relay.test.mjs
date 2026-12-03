@@ -328,7 +328,7 @@ test('rejects invalid routes, JSON bodies, repo paths and reserved message kinds
   assert.equal((await relay.create('host-token', 'owner/%2e%2e')).status, 400);
   assert.equal((await relay.create('host-token', 'owner/..')).status, 400);
   assert.equal((await relay.create('host-token', 'owner/repo', { ...host, branch: '' })).status, 400);
-  assert.equal((await relay.call('/rooms', 'host-token', { excess: 'x'.repeat(17_000) })).status, 413);
+  assert.equal((await relay.call('/rooms', 'host-token', { excess: 'x'.repeat(33_000) })).status, 413);
   const chunkedStatus = await new Promise((resolve, reject) => {
     const upload = request(relay.origin + '/rooms', {
       method: 'POST', headers: { Authorization: 'Bearer host-token', 'Content-Type': 'application/json' },
@@ -337,8 +337,8 @@ test('rejects invalid routes, JSON bodies, repo paths and reserved message kinds
       response.on('end', () => resolve(response.statusCode));
     });
     upload.on('error', reject);
-    upload.write('x'.repeat(10_000));
-    upload.end('x'.repeat(10_000));
+    upload.write('x'.repeat(20_000));
+    upload.end('x'.repeat(20_000));
   });
   assert.equal(chunkedStatus, 413);
   assert.equal(relay.calls.length, 0);
@@ -355,4 +355,27 @@ test('rejects invalid routes, JSON bodies, repo paths and reserved message kinds
     assert.equal((await relay.call(path, token, payload)).status, 400);
   }
   assert.deepEqual((await relay.call(path, token)).data.messages, []);
+});
+
+test('carries structured multiplayer kinds within their own size caps and a per-room byte budget', async (context) => {
+  const relay = await fixture(context, { limits: { maxRoomBytes: 30 * 1024 } });
+  const { data: { id, token, invite } } = await relay.create();
+  const { data: { token: guestToken } } = await relay.join(invite);
+  const path = `/rooms/${id}`;
+  for (const kind of ['request', 'decision', 'signal']) {
+    assert.equal((await relay.call(path, token, { action: 'send', kind, text: `{"kind":"${kind}"}` })).status, 200, kind);
+  }
+  assert.equal((await relay.call(path, token, { action: 'send', kind: 'request', text: 'p'.repeat(24 * 1024) })).status, 200);
+  assert.equal((await relay.call(path, token, { action: 'send', kind: 'request', text: 'p'.repeat(24 * 1024 + 1) })).status, 400);
+  assert.equal((await relay.call(path, token, { action: 'send', kind: 'decision', text: 'd'.repeat(4097) })).status, 400);
+  assert.equal((await relay.call(path, token, { action: 'send', kind: 'signal', text: 's'.repeat(1025) })).status, 400);
+  assert.equal((await relay.call(path, token, { action: 'send', kind: 'toString', text: 'x' })).status, 400);
+  // A second large request pushes the room past its byte budget: oldest entries are evicted first.
+  assert.equal((await relay.call(path, token, { action: 'send', kind: 'request', text: 'q'.repeat(20 * 1024) })).status, 200);
+  const { data } = await relay.call(path, guestToken);
+  const total = data.messages.reduce((sum, message) => sum + Buffer.byteLength(message.text), 0);
+  assert.ok(total <= 30 * 1024, `room holds ${total} bytes`);
+  assert.equal(data.messages.at(-1).text, 'q'.repeat(20 * 1024));
+  assert.equal(data.messages.at(-1).role, 'peer');
+  assert.ok(!data.messages.some((message) => message.text.startsWith('ppp')));
 });
