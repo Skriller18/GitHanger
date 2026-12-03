@@ -246,10 +246,7 @@ program
         name: 'cmd',
         message: 'Command to run (binary name on PATH):',
         default: (prev: any) => {
-          if (prev.provider === 'codex') return 'codex';
-          if (prev.provider === 'copilot') return 'copilot';
-          if (prev.provider === 'opencode') return 'opencode';
-          return 'claude';
+          return opts.provider ?? prev.provider ?? 'claude';
         },
       },
       {
