@@ -45,11 +45,14 @@
     "lint": "eslint ."
   },
   "dependencies": {
+    "@fastify/cors": "^10.0.0",
     "commander": "^12.1.0",
     "better-sqlite3": "^11.6.0",
     "execa": "^9.6.1",
+    "fastify": "^5.2.0",
     "inquirer": "^12.3.2",
     "node-pty": "^1.0.0",
+    "parse-diff": "^0.11.1",
     "zod": "^3.24.1"
   },
   "devDependencies": {

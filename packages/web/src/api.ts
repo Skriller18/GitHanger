@@ -1,4 +1,6 @@
-export const API_BASE = import.meta.env.VITE_API_BASE ?? 'http://127.0.0.1:4545';
+export const API_BASE = import.meta.env.VITE_API_BASE
+  ?? document.querySelector<HTMLMetaElement>('meta[name="githanger-api-base"]')?.content
+  ?? 'http://127.0.0.1:4545';
 
 async function parseErrorMessage(res: Response) {
   try {

@@ -1,12 +1,12 @@
 import Database from 'better-sqlite3';
 import path from 'node:path';
 import fs from 'node:fs';
-import { defaultDataDir } from '@githanger/shared';
+import os from 'node:os';
 
 export type Db = Database.Database;
 
 export function openDb(dbPath?: string): Db {
-  const dir = defaultDataDir();
+  const dir = path.join(os.homedir(), '.githanger');
   fs.mkdirSync(dir, { recursive: true });
   const finalPath = dbPath ?? path.join(dir, 'githanger.sqlite');
   const db = new Database(finalPath);
