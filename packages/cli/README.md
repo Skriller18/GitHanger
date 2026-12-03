@@ -1,127 +1,92 @@
 # githanger
 
-GitHanger CLI for managing local git worktrees, tracked AI agent sessions, and the bundled local dashboard.
+GitHanger CLI: manage local git worktrees and tracked AI agent sessions (Claude, Codex, Copilot, OpenCode) from the terminal and a bundled local dashboard, and pair your worktree with a teammate's.
+
+Full documentation: [github.com/Skriller18/GitHanger](https://github.com/Skriller18/GitHanger#readme)
 
 ## Install
 
-```bash
-npm install -g githanger
-```
-
-Or use it one-off with:
-
-```bash
-npx githanger --help
-```
-
-## Main commands
-
-### Register a repo
-
-```bash
-cd /path/to/your/repo
-githanger init
-```
-
-### Start the dashboard
-
-```bash
-githanger start
-```
-
-This starts the local API server and dashboard.
-
-Default dashboard URL:
-
-```text
-http://127.0.0.1:5173
-```
-
-### Start a tracked agent session
-
-```bash
-cd /path/to/your/repo
-githanger run
-```
-
-### Show all tracked sessions
-
-```bash
-githanger status
-```
-
-### Inspect one session
-
-```bash
-githanger inspect <session-name-or-id>
-```
-
-This shows:
-- session summary
-- recent recorded events
-- current git diff for the session worktree
-
-### Advanced / source-checkout usage
-
-```bash
-githanger serve
-```
-
-Runs only the local API server. This is mainly useful in source-checkout or advanced local development flows.
-
-## Installed-package behavior
-
-`githanger start` is intended to work after a normal global install, without cloning the repo:
+Requires Node.js 20.19+, 22.13+ or 24+, and `git`.
 
 ```bash
 npm install -g githanger
-githanger start
 ```
 
-The published package bundles:
-- CLI
-- server build
-- dashboard static assets
+Or one-off: `npx githanger --help`
+
+The package bundles the CLI, the API server and the dashboard, so `githanger start` works without cloning the repo.
 
 ## Typical flow
 
 ```bash
-# install once
-npm install -g githanger
-
-# register a repo
 cd ~/projects/my-repo
-githanger init
-
-# start dashboard
-githanger start
-
-# run tracked agent session
-cd ~/projects/my-repo
-githanger run
-
-# inspect sessions in terminal
-githanger status
+githanger init           # register the repo
+githanger start          # API + dashboard → http://127.0.0.1:5173
+githanger run            # start a tracked agent session in its own worktree
+githanger status         # list sessions
 githanger inspect my-session
 ```
 
+## Commands
+
+| Command | What it does |
+| --- | --- |
+| `githanger init [--repo <path>] [--name <name>]` | Register a repo (default: the current folder). |
+| `githanger run [--repo <path>] [--branch <name>] [--name <name>] [--provider claude\|codex\|copilot\|opencode]` | Start a tracked agent session in its own worktree. Prompts for anything you leave out. |
+| `githanger start [--port <port>] [--host <host>] [--web-port <port>]` | Start the API server and dashboard. |
+| `githanger serve [--port <port>]` | Run only the API server (source checkout / advanced use). |
+| `githanger status` | List tracked sessions. |
+| `githanger inspect <name-or-id> [--events <count>]` | Show a session's summary, recent events and current diff. |
+| `githanger multiplayer host <session-id> [--invitee <login>]` | Open a room for a session and print the invite. |
+| `githanger multiplayer join <session-id>` | Join a room; prompts for the invite. |
+| `githanger multiplayer view` | Full-screen terminal UI for the room. |
+| `githanger multiplayer send <message>` | Send a message to your teammate. |
+| `githanger multiplayer propose-edit -t <title> [files…]` | Propose your tracked changes as an edit. |
+| `githanger multiplayer propose-commit <message>` | Ask your teammate to commit what they have staged. |
+| `githanger multiplayer requests` | List change requests in the room. |
+| `githanger multiplayer approve <request-id>` | Review and approve an incoming request (always asks for confirmation). |
+| `githanger multiplayer reject <request-id>` | Reject an incoming request. |
+| `githanger multiplayer leave` | Leave the room. This closes it for both of you. |
+
+The `multiplayer` commands talk to the running `githanger start` instance. Errors print as one `error:` line with exit code 1; set `GITHANGER_DEBUG=1` for a stack trace.
+
+## Multiplayer (pilot)
+
+Pair your session with a teammate working in a clone of the same GitHub repository: chat, propose edits, and ask each other to commit. Nothing changes in a worktree until its owner approves the exact diff. Approved edits are applied and staged only; approved commits stay local and are never pushed.
+
+It needs a relay that both of you can reach (you run it yourself; see the [relay docs](https://github.com/Skriller18/GitHanger/blob/main/relay/README.md)), and each person's own GitHub token scoped to that repository:
+
+```bash
+export GITHANGER_RELAY_URL="https://relay.example.com"
+export GITHANGER_GITHUB_TOKEN="github_pat_…"
+githanger start
+```
+
+On the same Wi‑Fi, the two laptops also open a direct, encrypted link and show a short link code to compare. Otherwise everything goes through the relay. In the terminal UI, `^y` then `y` approves and `^n` rejects.
+
+See the [multiplayer guide](https://github.com/Skriller18/GitHanger#multiplayer-pilot) for setup, what is shared, limits and troubleshooting.
+
+## Configuration
+
+| Variable | Default | Meaning |
+| --- | --- | --- |
+| `GITHANGER_PORT` | `4545` | API server port (`--port`). |
+| `GITHANGER_HOST` | `127.0.0.1` | API server bind address (`--host`). |
+| `GITHANGER_WEB_PORT` | `5173` | Dashboard port (`--web-port`). |
+| `GITHANGER_DB` | `~/.githanger/githanger.sqlite` | SQLite database path. |
+| `GITHANGER_DEBUG` | unset | `1` prints full stack traces on errors. |
+| `GITHANGER_RELAY_URL` | required for multiplayer | Your relay's HTTPS origin (HTTP only on loopback). |
+| `GITHANGER_GITHUB_TOKEN` | required for multiplayer | Your repo-scoped GitHub token. Removed from launched agents' environments. |
+| `GITHANGER_DIRECT` | on | `0` turns off direct Wi‑Fi links. |
+| `GITHANGER_DIRECT_PORT` | random | Fixed port for direct links (for a firewall rule). |
+| `GITHANGER_DIRECT_ALLOW_LOOPBACK` | unset | `1` allows direct links on `127.0.0.1` (testing only). |
+| `NO_COLOR` | unset | Turns off colour in the terminal UI. |
+
+Set these in the shell that runs `githanger start`, and restart it after changes.
+
 ## Local storage
 
-Session metadata is stored locally in:
+- Session metadata: `~/.githanger/githanger.sqlite`
+- Runtime logs from `githanger start`: `~/.githanger/`
 
-```text
-~/.githanger/githanger.sqlite
-```
-
-Runtime logs from `githanger start` are written under:
-
-```text
-~/.githanger/
-```
-
-## Notes
-
-- `githanger start` works for both installed-package and source-checkout flows.
-- In a source checkout, run `npm run build` before packaging/publishing.
-- Session metadata stays local to your machine.
-- Latest published package: `githanger@0.1.2`
+Session data stays on your machine. Multiplayer only sends what you share explicitly.
