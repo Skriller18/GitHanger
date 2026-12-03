@@ -95,7 +95,10 @@ export async function registerSessionApi(app: FastifyInstance, db: Db) {
     const session = db.prepare('SELECT id FROM sessions WHERE id=?').get(id);
     if (!session) return reply.code(404).send({ error: 'session_not_found' });
 
+    // writeHead bypasses Fastify's reply pipeline, so carry over headers set by
+    // hooks such as @fastify/cors; otherwise the dashboard can't read the stream.
     reply.raw.writeHead(200, {
+      ...(reply.getHeaders() as Record<string, string>),
       'Content-Type': 'text/event-stream',
       'Cache-Control': 'no-cache, no-transform',
       Connection: 'keep-alive',

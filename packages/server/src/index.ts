@@ -9,14 +9,17 @@ import { registerWorktreeAdminApi } from './worktrees.js';
 import { registerSessionAdminApi } from './session_admin.js';
 import { registerWorktreeGitApi } from './worktree_git.js';
 import { registerWorktreeFileApi } from './worktree_files.js';
+import { registerMultiplayerApi } from './multiplayer.js';
 
 const PORT = Number(process.env.GITHANGER_PORT ?? 4545);
 const HOST = process.env.GITHANGER_HOST ?? '127.0.0.1';
+const webPort = process.env.GITHANGER_WEB_PORT ?? '5173';
+const allowedOrigins = new Set([`http://127.0.0.1:${webPort}`, `http://localhost:${webPort}`, `http://[::1]:${webPort}`]);
 
 const db = openDb(process.env.GITHANGER_DB);
 
 const app = Fastify({ logger: true });
-await app.register(cors, { origin: true });
+await app.register(cors, { origin: (origin, callback) => callback(null, Boolean(origin && allowedOrigins.has(origin))) });
 
 app.get('/health', async () => ({ ok: true, name: 'githanger-server' }));
 
@@ -41,6 +44,7 @@ await registerWorktreeAdminApi(app, db);
 await registerWorktreeGitApi(app, db);
 await registerWorktreeFileApi(app, db);
 await registerSessionAdminApi(app, db);
+await registerMultiplayerApi(app, db, allowedOrigins);
 
 await app.listen({ port: PORT, host: HOST });
 app.log.info(`githanger-server listening on http://${HOST}:${PORT}`);

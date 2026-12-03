@@ -23,6 +23,7 @@ function createLineBuffer(onLine: (line: string) => void) {
 }
 import { openDb } from './db.js';
 import { ensureWorktree, git } from './git.js';
+import { runMultiplayerTui } from './multiplayer-tui.js';
 
 const ProviderSchema = z.enum(['claude', 'codex', 'copilot', 'opencode']);
 const DEFAULT_PORT = Number(process.env.GITHANGER_PORT ?? 4545);
@@ -246,10 +247,7 @@ program
         name: 'cmd',
         message: 'Command to run (binary name on PATH):',
         default: (prev: any) => {
-          if (prev.provider === 'codex') return 'codex';
-          if (prev.provider === 'copilot') return 'copilot';
-          if (prev.provider === 'opencode') return 'opencode';
-          return 'claude';
+          return opts.provider ?? prev.provider ?? 'claude';
         },
       },
       {
@@ -310,6 +308,7 @@ program
       GITHANGER_WORKTREE: worktreePath,
       GITHANGER_BRANCH: branch,
     };
+    delete (agentEnv as NodeJS.ProcessEnv).GITHANGER_GITHUB_TOKEN;
 
     const outToEvent = createLineBuffer((line) => {
       insertEvent.run(
@@ -363,6 +362,8 @@ program
         const child = execa(cmd, cmdArgs, {
           cwd: worktreePath,
           env: agentEnv,
+          // agentEnv already holds the parent env minus secrets; don't let execa merge them back.
+          extendEnv: false,
           stdio: 'inherit',
         });
 
@@ -374,6 +375,7 @@ program
       const child = execa(cmd, cmdArgs, {
         cwd: worktreePath,
         env: agentEnv,
+        extendEnv: false,
         stdio: 'pipe',
       });
 
@@ -523,7 +525,7 @@ program
         cwd: root,
         detached: true,
         stdio: ['ignore', 'pipe', 'pipe'],
-        env: { ...process.env, GITHANGER_PORT: String(port), GITHANGER_HOST: host },
+        env: { ...process.env, GITHANGER_PORT: String(port), GITHANGER_HOST: host, GITHANGER_WEB_PORT: String(webPort) },
       });
       serverProc.unref();
       serverProc.stdout?.pipe(fs.createWriteStream(resolveRuntimeLog('server'), { flags: 'a' }));
@@ -533,7 +535,7 @@ program
         cwd: root,
         detached: true,
         stdio: ['ignore', 'pipe', 'pipe'],
-        env: { ...process.env, VITE_API_BASE: `http://${host}:${port}` },
+        env: { ...process.env, GITHANGER_GITHUB_TOKEN: undefined, VITE_API_BASE: `http://${host}:${port}` },
       });
       webProc.unref();
       webProc.stdout?.pipe(fs.createWriteStream(resolveRuntimeLog('web'), { flags: 'a' }));
@@ -569,7 +571,7 @@ program
     const serverProc = execa('node', [bundledServerEntry], {
       detached: true,
       stdio: ['ignore', 'pipe', 'pipe'],
-      env: { ...process.env, GITHANGER_HOST: host, GITHANGER_PORT: String(port) },
+      env: { ...process.env, GITHANGER_HOST: host, GITHANGER_PORT: String(port), GITHANGER_WEB_PORT: String(webPort) },
     });
     serverProc.unref();
     serverProc.stdout?.pipe(fs.createWriteStream(resolveRuntimeLog('server'), { flags: 'a' }));
@@ -581,6 +583,7 @@ program
       stdio: ['ignore', 'pipe', 'pipe'],
       env: {
         ...process.env,
+        GITHANGER_GITHUB_TOKEN: undefined,
         GITHANGER_WEB_ROOT: webDist,
         GITHANGER_API_BASE: `http://${host}:${port}`,
         GITHANGER_WEB_PORT: String(webPort),
@@ -695,4 +698,128 @@ program
     console.log(trimmed || 'No unstaged diff.');
   });
 
-await program.parseAsync(process.argv);
+async function multiplayerApiBase() {
+  const state = await loadStartState();
+  return `http://127.0.0.1:${state?.port ?? DEFAULT_PORT}`;
+}
+
+async function multiplayerAction(payload: Record<string, string>) {
+  let response: Response;
+  try {
+    response = await fetch(`${await multiplayerApiBase()}/api/multiplayer`, {
+      method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(payload),
+      signal: AbortSignal.timeout(30000),
+    });
+  } catch {
+    throw new Error('Could not reach the local multiplayer API. Is GitHanger running?');
+  }
+  const result = await response.json() as { error?: string; room?: { invite?: string } | null };
+  if (!response.ok) throw new Error(result.error ?? `Multiplayer API returned HTTP ${response.status}.`);
+  return result;
+}
+
+function multiplayerSession(sessionId: string) {
+  const db = openDb(process.env.GITHANGER_DB);
+  try {
+    const session = db.prepare('SELECT repoPath FROM sessions WHERE id=?').get(sessionId) as { repoPath: string } | undefined;
+    if (!session) throw new Error('No tracked session has that ID. Run githanger status to list sessions.');
+    return { sessionId, repoPath: session.repoPath };
+  } finally { db.close(); }
+}
+
+const multiplayer = program.command('multiplayer').description('Pair with a teammate and open the split-pane workspace.');
+multiplayer.command('host').description('Share a tracked session.').argument('<session-id>')
+  .option('--invitee <login>', 'Restrict the invite to this GitHub login').action(async (sessionId: string, options: { invitee?: string }) => {
+  const { room } = await multiplayerAction({ action: 'host', ...multiplayerSession(sessionId), ...(options.invitee ? { invitee: options.invitee } : {}) });
+  console.log(`Invite (share privately): ${room?.invite ?? 'not available'}`);
+});
+multiplayer.command('join').description('Join a teammate’s room.').argument('<session-id>').action(async (sessionId: string) => {
+  const { invite } = await inquirer.prompt([{ type: 'password', name: 'invite', message: 'Paste the private invite:', mask: '*' }]);
+  await multiplayerAction({ action: 'join', ...multiplayerSession(sessionId), invite });
+  console.log('Joined. Run githanger multiplayer view to open the split workspace.');
+});
+multiplayer.command('view').description('Open the live split-pane workspace.').action(async () => runMultiplayerTui(await multiplayerApiBase()));
+multiplayer.command('send').description('Send an explicitly shared text message to the paired teammate.').argument('<message>')
+  .action(async (text: string) => {
+    await multiplayerAction({ action: 'send', text });
+    console.log('Message sent.');
+  });
+type CliRequest = {
+  id: string; type: 'edit' | 'commit'; direction: 'incoming' | 'outgoing'; title?: string; message?: string; status: string;
+  detail?: string; commit?: string; at: number; via: string; files: Array<{ path: string; add: number; del: number }>;
+  review?: { tree: string; files: Array<{ path: string; add: number; del: number }> } | null;
+};
+
+async function multiplayerRoom() {
+  let response: Response;
+  try {
+    response = await fetch(`${await multiplayerApiBase()}/api/multiplayer`, { signal: AbortSignal.timeout(15000) });
+  } catch {
+    throw new Error('Could not reach the local multiplayer API. Is GitHanger running?');
+  }
+  const result = await response.json() as { error?: string; room?: { requests?: CliRequest[]; peer?: { name: string } | null } | null };
+  if (!response.ok) throw new Error(result.error ?? `Multiplayer API returned HTTP ${response.status}.`);
+  if (!result.room) throw new Error('Not in a room. Host or join one first.');
+  return result.room;
+}
+
+function describeRequest(r: CliRequest) {
+  const label = r.type === 'edit' ? r.title : r.message?.split('\n')[0];
+  const files = (r.type === 'commit' && r.direction === 'incoming' ? r.review?.files : r.files) ?? [];
+  const stats = files.map((f) => `${f.path} +${f.add} -${f.del}`).join(', ');
+  return `${r.id}  ${r.direction === 'incoming' ? 'from teammate' : 'from you'}  ${r.type.padEnd(6)} ${r.status.padEnd(8)} ${label ?? ''}${stats ? `  [${stats}]` : ''}${r.commit ? `  ${r.commit.slice(0, 10)}` : ''}`;
+}
+
+multiplayer.command('propose-edit').description('Send your tracked changes to your teammate as an edit they must approve.')
+  .requiredOption('-t, --title <title>', 'Short description of the change').argument('[files...]', 'Limit to these paths (default: all tracked changes)')
+  .action(async (files: string[], options: { title: string }) => {
+    await multiplayerAction({ action: 'propose', type: 'edit', title: options.title, ...(files.length ? { files } : {}) } as unknown as Record<string, string>);
+    console.log('Edit proposed. Your teammate reviews the exact diff before anything is applied.');
+  });
+multiplayer.command('propose-commit').description('Ask your teammate to commit what they have staged (they review it first).').argument('<message>')
+  .action(async (message: string) => {
+    await multiplayerAction({ action: 'propose', type: 'commit', message });
+    console.log('Commit requested. Your teammate reviews their staged changes before committing locally.');
+  });
+multiplayer.command('requests').description('List change requests in the current room.').action(async () => {
+  const room = await multiplayerRoom();
+  const requests = room.requests ?? [];
+  if (!requests.length) { console.log('No change requests yet.'); return; }
+  for (const r of requests) console.log(describeRequest(r));
+});
+multiplayer.command('approve').description('Review and approve an incoming change request (asks for confirmation).').argument('<request-id>')
+  .action(async (requestId: string) => {
+    const room = await multiplayerRoom();
+    const request = room.requests?.find((r) => r.id === requestId && r.direction === 'incoming');
+    if (!request) throw new Error('No incoming request with that ID. Run githanger multiplayer requests.');
+    if (request.status !== 'pending') throw new Error(`That request is already ${request.status}.`);
+    console.log(describeRequest(request));
+    if (request.type === 'commit') {
+      if (!request.review?.files.length) throw new Error('Nothing is staged in your worktree to commit.');
+      console.log(`This commits exactly your staged changes (tree ${request.review.tree.slice(0, 12)}). Nothing is pushed.`);
+    } else {
+      console.log('This applies the patch to your worktree and stages it. Nothing is committed. Review the diff in the dashboard first.');
+    }
+    if (!process.stdin.isTTY) throw new Error('Approvals need an interactive terminal (or the dashboard).');
+    const { ok } = await inquirer.prompt([{ type: 'confirm', name: 'ok', default: false, message: request.type === 'edit' ? 'Apply this edit?' : 'Commit these staged changes?' }]);
+    if (!ok) { console.log('Not approved.'); return; }
+    await multiplayerAction({ action: 'decide', requestId, decision: 'approve', ...(request.type === 'commit' ? { tree: request.review!.tree } : {}) });
+    const after = (await multiplayerRoom()).requests?.find((r) => r.id === requestId);
+    console.log(after?.status === 'approved' ? `Approved. ${after.detail ?? ''}${after.commit ? ` ${after.commit.slice(0, 10)}` : ''}` : `Not applied: ${after?.detail ?? after?.status}`);
+  });
+multiplayer.command('reject').description('Reject an incoming change request.').argument('<request-id>').action(async (requestId: string) => {
+  await multiplayerAction({ action: 'decide', requestId, decision: 'reject' });
+  console.log('Rejected.');
+});
+multiplayer.command('leave').description('Leave or close the room.').action(async () => {
+  await multiplayerAction({ action: 'leave' });
+  console.log('Disconnected.');
+});
+
+try {
+  await program.parseAsync(process.argv);
+} catch (error) {
+  if (process.env.GITHANGER_DEBUG === '1') console.error(error);
+  else console.error(`error: ${error instanceof Error ? error.message : String(error)}`);
+  process.exitCode = 1;
+}

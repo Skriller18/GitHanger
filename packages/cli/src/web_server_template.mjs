@@ -3,7 +3,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 
 const root = process.env.GITHANGER_WEB_ROOT;
-const apiBase = process.env.GITHANGER_API_BASE ?? 'http://127.0.0.1:4545';
+const apiBase = new URL(process.env.GITHANGER_API_BASE ?? 'http://127.0.0.1:4545').origin;
 const port = Number(process.env.GITHANGER_WEB_PORT ?? '5173');
 
 if (!root) {

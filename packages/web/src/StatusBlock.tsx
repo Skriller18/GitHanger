@@ -1,3 +1,12 @@
+import React from 'react';
+import { Spinner } from './ui';
+
+function xyKind(xy: string) {
+  if (/A|\?/.test(xy)) return 'is-add';
+  if (/D/.test(xy)) return 'is-del';
+  return '';
+}
+
 export function StatusBlock(props: {
   title: string;
   items: Array<{ xy: string; file: string }>;
@@ -10,51 +19,47 @@ export function StatusBlock(props: {
   disabled?: boolean;
 }) {
   const { title, items, actions, disabled } = props;
+  const [busy, setBusy] = React.useState<string | null>(null);
 
   return (
-    <div>
-      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'baseline', gap: 12, marginBottom: 6 }}>
-        <div style={{ fontWeight: 900 }}>{title}</div>
-        {items.length ? <div className="gh-muted" style={{ fontSize: 12 }}>{items.length} files</div> : null}
+    <div className="gh-status-block">
+      <div className="gh-status-head">
+        <span>{title}</span>
+        <span className="gh-count">{items.length}</span>
       </div>
 
       {!items.length ? (
-        <div className="gh-muted" style={{ fontSize: 12 }}>None</div>
+        <div className="gh-faint gh-sm" style={{ padding: '2px 6px' }}>Nothing here</div>
       ) : (
-        <div style={{ display: 'grid', gap: 6, maxHeight: 120, overflow: 'auto' }}>
-          {items.map((it) => (
-            <div key={`${it.xy}:${it.file}`} style={{ display: 'flex', justifyContent: 'space-between', gap: 10, alignItems: 'center' }}>
-              <div className="gh-code" style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-                <span className="gh-muted">{it.xy}</span> {it.file}
+        <div className="gh-scroll-y" style={{ maxHeight: 156 }}>
+          {items.map((it) => {
+            const rowKey = `${it.xy}:${it.file}`;
+            return (
+              <div key={rowKey} className="gh-file-row">
+                <span className={`gh-xy ${xyKind(it.xy)}`} title={`git status ${it.xy.trim() || it.xy}`}>{it.xy.trim() || '·'}</span>
+                <span className="gh-code gh-truncate gh-sm" style={{ flex: 1 }} title={it.file}>{it.file}</span>
+                {actions.length ? (
+                  <span className="gh-file-actions">
+                    {actions.map((a) => (
+                      <button
+                        key={a.label}
+                        type="button"
+                        disabled={disabled || busy !== null}
+                        className={`gh-btn gh-btn-sm${a.kind === 'danger' ? ' gh-btn-ghost gh-btn-danger' : a.kind === 'primary' ? '' : ' gh-btn-ghost'}`}
+                        onClick={async () => {
+                          if (a.confirm && !confirm(a.confirm(it.file))) return;
+                          setBusy(`${rowKey}:${a.label}`);
+                          try { await a.run(it.file); } finally { setBusy(null); }
+                        }}
+                      >
+                        {busy === `${rowKey}:${a.label}` ? <Spinner /> : null}{a.label}
+                      </button>
+                    ))}
+                  </span>
+                ) : null}
               </div>
-              {actions.length ? (
-                <div style={{ display: 'flex', gap: 8 }}>
-                  {actions.map((a) => (
-                    <button
-                      key={a.label}
-                      disabled={disabled}
-                      onClick={async () => {
-                        if (a.confirm) {
-                          const msg = a.confirm(it.file);
-                          const ok = confirm(msg);
-                          if (!ok) return;
-                        }
-                        await a.run(it.file);
-                      }}
-                      className={a.kind === 'primary' ? 'gh-btn-primary' : undefined}
-                      style={
-                        a.kind === 'danger'
-                          ? { padding: '6px 10px', fontSize: 12, background: 'rgba(239, 68, 68, 0.14)', borderColor: 'rgba(239, 68, 68, 0.35)' }
-                          : { padding: '6px 10px', fontSize: 12 }
-                      }
-                    >
-                      {a.label}
-                    </button>
-                  ))}
-                </div>
-              ) : null}
-            </div>
-          ))}
+            );
+          })}
         </div>
       )}
     </div>

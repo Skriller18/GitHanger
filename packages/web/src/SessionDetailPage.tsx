@@ -1,6 +1,8 @@
 import React from 'react';
 import { Link, useParams } from 'react-router-dom';
 import { apiGet, apiPost, API_BASE } from './api';
+import { EmptyState, Icon, InlineError, PageHeader, ProviderAvatar, Skeleton, Spinner, StatusBadge } from './ui';
+import { relativeTime } from './format';
 
 type Session = {
   id: string;
@@ -143,6 +145,7 @@ export function SessionDetailPage() {
   const [err, setErr] = React.useState<string | null>(null);
   const [pendingApproval, setPendingApproval] = React.useState<ApprovalRequest | null>(null);
   const [includeNoise, setIncludeNoise] = React.useState(false);
+  const [deciding, setDeciding] = React.useState<null | 'approve' | 'reject'>(null);
 
   React.useEffect(() => {
     (async () => {
@@ -216,124 +219,100 @@ export function SessionDetailPage() {
     return sortedEvents.filter((e) => !isHeartbeatOrNoiseEvent(e));
   }, [sortedEvents, includeNoise]);
 
-  if (err) return <div style={{ color: 'var(--danger)' }}>{err}</div>;
-  if (!session) return <div>Loading…</div>;
+  if (err) return <InlineError>Couldn’t load this session: {err}</InlineError>;
+  if (!session) {
+    return (
+      <>
+        <PageHeader title={<span className="gh-skeleton" style={{ width: 200, height: 22 }} />} />
+        <div className="gh-card"><Skeleton rows={4} label="Loading session" /></div>
+      </>
+    );
+  }
 
   const diffLink = repoId
     ? `/repo/${repoId}/wt?path=${encodeURIComponent(session.worktreePath)}`
     : `/wt?path=${encodeURIComponent(session.worktreePath)}`;
 
+  async function decide(decision: 'approve' | 'reject') {
+    if (!pendingApproval || !session) return;
+    setDeciding(decision);
+    try {
+      await apiPost(`/api/sessions2/${session.id}/approval`, { requestId: pendingApproval.requestId, decision });
+      setPendingApproval(null);
+    } finally {
+      setDeciding(null);
+    }
+  }
+
+  const tone = (kind: string) => (/error|crash|fail/i.test(kind) ? 'is-error' : /approval/i.test(kind) ? 'is-approval' : /start/i.test(kind) ? 'is-start' : '');
+
   return (
-    <div className="gh-session-detail gh-grid" style={{ gap: 12 }}>
-      <div className="gh-card">
-        <div className="gh-card-header">Session</div>
-        <div className="gh-card-body gh-session-basic-grid">
-          <div>
-            <div className="gh-muted">Name</div>
-            <div>{session.name}</div>
-          </div>
-          <div>
-            <div className="gh-muted">Provider</div>
-            <div>{session.provider}</div>
-          </div>
-          <div>
-            <div className="gh-muted">Branch</div>
-            <div className="gh-code">{session.branch}</div>
-          </div>
-          <div>
-            <div className="gh-muted">Status</div>
-            <div className={`gh-status-badge is-${session.status}`}>{session.status}</div>
-          </div>
-          <div style={{ gridColumn: '1 / -1' }}>
-            <Link to={diffLink} className="gh-pill">
-              Open worktree diff
-            </Link>
-            <span className="gh-code gh-muted" style={{ marginLeft: 10 }}>{session.worktreePath}</span>
+    <>
+      <PageHeader
+        eyebrow={<><ProviderAvatar provider={session.provider} name={session.name} live={session.status === 'running'} /><span>{session.provider} session</span></>}
+        title={session.name}
+        description={session.worktreePath}
+        mono
+        actions={<><StatusBadge status={session.status} /><Link to={diffLink} className="gh-btn"><Icon name="file" size={14} />Review changes</Link></>}
+      />
+
+      <div className="gh-stack">
+        <div className="gh-card">
+          <div className="gh-meta-grid">
+            <div className="gh-meta"><span className="gh-meta-label">Branch</span><span className="gh-meta-value gh-code">{session.branch}</span></div>
+            <div className="gh-meta"><span className="gh-meta-label">Started</span><span className="gh-meta-value" title={new Date(session.startedAt).toLocaleString()}>{relativeTime(session.startedAt)}</span></div>
+            <div className="gh-meta"><span className="gh-meta-label">{session.endedAt ? 'Ended' : 'Process'}</span><span className="gh-meta-value">{session.endedAt ? relativeTime(session.endedAt) : session.pid ? `pid ${session.pid}` : '—'}</span></div>
+            <div className="gh-meta"><span className="gh-meta-label">Events</span><span className="gh-meta-value">{events.length}</span></div>
           </div>
         </div>
-      </div>
 
-      <div className={`gh-card ${pendingApproval ? 'gh-approval-card is-pending' : 'gh-approval-card'}`}>
-        <div className="gh-card-header">Approval</div>
-        <div className="gh-card-body gh-grid" style={{ gap: 10 }}>
-          {pendingApproval ? (
-            <>
-              <div className="gh-approval-title">Approval required</div>
-              <div style={{ fontWeight: 700 }}>{pendingApproval.title}</div>
-              {pendingApproval.detail ? <div className="gh-muted">{pendingApproval.detail}</div> : null}
-              <div className="gh-code gh-muted">requestId: {pendingApproval.requestId}</div>
+        {pendingApproval ? (
+          <section className="gh-card gh-approval is-pending" aria-labelledby="gh-approval-title">
+            <div className="gh-card-header">
+              <h2 id="gh-approval-title" className="gh-card-title"><Icon name="shield" />Approval required</h2>
+              <StatusBadge status="waiting">Waiting on you</StatusBadge>
+            </div>
+            <div className="gh-card-body" style={{ display: 'grid', gap: 8 }}>
+              <div style={{ fontWeight: 600 }}>{pendingApproval.title}</div>
+              {pendingApproval.detail ? <div className="gh-muted" style={{ whiteSpace: 'pre-wrap' }}>{pendingApproval.detail}</div> : null}
+              <div className="gh-code gh-faint gh-sm">{pendingApproval.requestId}</div>
+            </div>
+            <div className="gh-card-footer" style={{ display: 'flex', justifyContent: 'flex-end', gap: 8 }}>
+              <button type="button" className="gh-btn" disabled={deciding !== null} onClick={() => void decide('reject')}>{deciding === 'reject' ? <Spinner /> : null}Reject</button>
+              <button type="button" className="gh-btn gh-btn-primary" disabled={deciding !== null} onClick={() => void decide('approve')}>{deciding === 'approve' ? <Spinner /> : <Icon name="check" size={14} />}Approve</button>
+            </div>
+          </section>
+        ) : null}
 
-              <div style={{ display: 'flex', gap: 8, justifyContent: 'flex-end' }}>
-                <button
-                  onClick={async () => {
-                    await apiPost(`/api/sessions2/${session.id}/approval`, {
-                      requestId: pendingApproval.requestId,
-                      decision: 'reject',
-                    });
-                    setPendingApproval(null);
-                  }}
-                >
-                  Reject
-                </button>
-                <button
-                  className="gh-btn-primary"
-                  onClick={async () => {
-                    await apiPost(`/api/sessions2/${session.id}/approval`, {
-                      requestId: pendingApproval.requestId,
-                      decision: 'approve',
-                    });
-                    setPendingApproval(null);
-                  }}
-                >
-                  Approve
-                </button>
-              </div>
-            </>
-          ) : (
-            <div className="gh-muted">No approval pending.</div>
-          )}
-        </div>
-      </div>
-
-      <div className="gh-card">
-        <div className="gh-card-header gh-console-header">
-          <span>Timeline</span>
-          <label className="gh-console-toggle">
-            <input
-              type="checkbox"
-              checked={includeNoise}
-              onChange={(e) => setIncludeNoise(e.target.checked)}
-            />
-            Show heartbeat + infra noise
-          </label>
-        </div>
-        <div className="gh-card-body gh-console-body">
-          {timelineEvents.map((event, idx) => {
-            const editedPaths = extractEditedPaths(event);
-            const dt = new Date(event.ts);
-            return (
-              <div key={`${event.ts}-${idx}`} className="gh-console-row is-system gh-tl-row">
-                <div className="gh-tl-time gh-code">
-                  <div>{dt.toLocaleDateString()}</div>
-                  <div>{dt.toLocaleTimeString()}</div>
-                </div>
-                <div className="gh-console-main">
-                  <div className="gh-tl-summary">{summarizeEvent(event)}</div>
-                  <div className="gh-muted gh-code gh-tl-kind">{event.kind}</div>
-                  {editedPaths.length ? (
-                    <div className="gh-edit-paths">
-                      {editedPaths.map((path) => (
-                        <span key={path} className="gh-pill">{path}</span>
-                      ))}
+        <section className="gh-card" aria-labelledby="gh-timeline-title">
+          <div className="gh-card-header">
+            <h2 id="gh-timeline-title" className="gh-card-title"><Icon name="clock" />Timeline <span className="gh-count">{timelineEvents.length}</span></h2>
+            <label className="gh-switch">
+              <input type="checkbox" checked={includeNoise} onChange={(e) => setIncludeNoise(e.target.checked)} />
+              Show heartbeat and infra noise
+            </label>
+          </div>
+          {timelineEvents.length ? (
+            <ol className="gh-timeline">
+              {timelineEvents.map((event, idx) => {
+                const editedPaths = extractEditedPaths(event);
+                const dt = new Date(event.ts);
+                return (
+                  <li key={`${event.ts}-${idx}`} className={`gh-tl-item ${tone(event.kind)}`}>
+                    <time className="gh-tl-time" dateTime={dt.toISOString()} title={dt.toLocaleString()}>{dt.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' })}</time>
+                    <span className="gh-tl-dot" aria-hidden="true" />
+                    <div style={{ minWidth: 0 }}>
+                      <div className="gh-tl-summary">{summarizeEvent(event)}</div>
+                      <div className="gh-tl-kind">{event.kind}</div>
+                      {editedPaths.length ? <div className="gh-tl-paths">{editedPaths.map((path) => <span key={path} className="gh-chip gh-code">{path}</span>)}</div> : null}
                     </div>
-                  ) : null}
-                </div>
-              </div>
-            );
-          })}
-          {!timelineEvents.length ? <div className="gh-muted">No timeline events yet.</div> : null}
-        </div>
+                  </li>
+                );
+              })}
+            </ol>
+          ) : <EmptyState icon="clock" title="No events yet">Agent output and approvals stream in here live.</EmptyState>}
+        </section>
       </div>
-    </div>
+    </>
   );
 }

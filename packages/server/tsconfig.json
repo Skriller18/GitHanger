@@ -8,6 +8,5 @@
     "declaration": true,
     "noEmit": false
   },
-  "references": [{ "path": "../shared" }],
   "include": ["src"]
 }
