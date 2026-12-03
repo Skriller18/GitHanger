@@ -173,7 +173,7 @@ async function findInstalledBundleRoots(cliDir: string) {
 program
   .name('githanger')
   .description('GitHanger: local agent+git dashboard for branches/worktrees + agent sessions')
-  .version('0.1.0');
+  .version((JSON.parse(fs.readFileSync(new URL('../package.json', import.meta.url), 'utf8')) as { version: string }).version);
 
 program
   .command('init')

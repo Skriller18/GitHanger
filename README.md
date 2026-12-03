@@ -312,4 +312,4 @@ npm run publish:cli
 
 `prepack` builds everything and bundles the server and dashboard into `packages/cli/vendor/`. That folder is generated; don't commit it.
 
-Latest published package: `githanger@0.1.2`. Multiplayer is not in 0.1.2; it ships in the next release.
+Latest published package: `githanger@1.0.0` (adds the multiplayer pilot).
